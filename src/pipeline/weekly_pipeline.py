@@ -40,7 +40,10 @@ from src.db import get_connection, get_table, table_exists
 from src.features.feature_store import build_feature_store, save_feature_store
 from src.models.baseline import BaseModel
 from src.models.calibration import CalibratedModel
-from src.models.gbm import GBMModel
+from src.models.conformal import ConformalModel
+from src.models.ensemble import WeightedEnsemble
+from src.models.gbm import GBMModel, ProfitGBMModel
+from src.models.poisson import PoissonModel
 from src.pipeline.bet_recommendations import BetCard, generate_bet_card
 from src.pipeline.predict_round import predict_round
 
@@ -97,7 +100,7 @@ def get_default_model(use_optuna: bool = False) -> BaseModel:
     Returns
     -------
     BaseModel
-        CalibratedGBM.
+        Calibrated Poisson+GBM weighted ensemble.
     """
     if use_optuna:
         params = _load_optuna_params()
@@ -110,17 +113,27 @@ def get_default_model(use_optuna: bool = False) -> BaseModel:
             )
         LOGGER.info("Optuna params not found, using default config")
 
-    return CalibratedModel(
-        GBMModel(
-            n_estimators=150,
-            max_depth=4,
-            reg_alpha=3.0,
-            reg_lambda=3.0,
-            min_child_samples=80,
+    base = CalibratedModel(
+        WeightedEnsemble(
+            base_models=[
+                ProfitGBMModel(
+                    n_estimators=150,
+                    max_depth=4,
+                    reg_alpha=3.0,
+                    reg_lambda=7.0,
+                    min_child_samples=80,
+                    edge_weight=0.3,
+                    min_edge=0.03,
+                ),
+                PoissonModel(),
+            ],
+            learn_weights=True,
+            holdout_rounds=5,
         ),
         method="sigmoid",
         cal_rounds=5,
     )
+    return ConformalModel(base, alpha=0.1, cal_rounds=5, max_interval_width=0.30)
 
 
 def _load_optuna_params() -> dict | None:

@@ -132,7 +132,7 @@ def predict_round(
 
     # Select output columns — include per-bookmaker odds columns
     output_cols = [
-        "match_id", "player_id", "player_name",
+        "match_id", "player_id", "player_name", "squad_name",
         "squad_id", "opponent_squad_id",
         "round_number", "season",
         "position_code", "position_group", "is_starter", "is_home",
@@ -236,12 +236,12 @@ def _add_player_names(
     conn: sqlite3.Connection,
     season: int,
 ) -> pd.DataFrame:
-    """Add player_name column by looking up team_lists or players table.
+    """Add player_name and squad_name columns from team_lists or players table.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Must contain player_id column.
+        Must contain player_id and squad_id columns.
     conn : sqlite3.Connection
         Database connection.
     season : int
@@ -250,34 +250,56 @@ def _add_player_names(
     Returns
     -------
     pd.DataFrame
-        With player_name column added.
+        With player_name and squad_name columns added.
     """
     from src.db import table_exists
 
     name_df = pd.DataFrame()
 
-    # Try team_lists first (has player_name directly)
+    # Try team_lists first (has player_name and squad_name directly)
     tl_table = f"team_lists_{season}"
     if table_exists(conn, tl_table):
         name_df = pd.read_sql_query(
-            f"SELECT DISTINCT player_id, player_name FROM {tl_table} WHERE player_id IS NOT NULL",
+            f"SELECT DISTINCT player_id, player_name, squad_id, squad_name "
+            f"FROM {tl_table} WHERE player_id IS NOT NULL",
             conn,
         )
 
-    # Fallback to players table
-    if name_df.empty:
+    # Merge on (player_id, squad_id) to handle transfers correctly
+    if not name_df.empty and "squad_id" in df.columns and "squad_id" in name_df.columns:
+        df = df.merge(name_df, on=["player_id", "squad_id"], how="left")
+    elif not name_df.empty:
+        name_df = name_df.drop(columns=["squad_id", "squad_name"], errors="ignore")
+        df = df.merge(name_df, on="player_id", how="left")
+
+    # Fallback to players table for player_name
+    if "player_name" not in df.columns or df["player_name"].isna().all():
         for yr in [season, season - 1]:
             p_table = f"players_{yr}"
             if table_exists(conn, p_table):
-                name_df = pd.read_sql_query(
+                fallback = pd.read_sql_query(
                     f"SELECT DISTINCT player_id, display_name AS player_name FROM {p_table}",
                     conn,
                 )
+                if "player_name" not in df.columns:
+                    df = df.merge(fallback, on="player_id", how="left")
+                else:
+                    mask = df["player_name"].isna()
+                    if mask.any():
+                        lookup = fallback.set_index("player_id")["player_name"]
+                        df.loc[mask, "player_name"] = df.loc[mask, "player_id"].map(lookup)
                 break
 
-    if not name_df.empty:
-        df = df.merge(name_df, on="player_id", how="left")
-    else:
+    # Fallback for squad_name: resolve from teams master table
+    if "squad_name" not in df.columns:
+        df["squad_name"] = None
+    if df["squad_name"].isna().any() and "squad_id" in df.columns:
+        teams_df = pd.read_sql_query("SELECT squad_id, squad_name FROM teams", conn)
+        lookup = teams_df.set_index("squad_id")["squad_name"]
+        mask = df["squad_name"].isna()
+        df.loc[mask, "squad_name"] = df.loc[mask, "squad_id"].map(lookup)
+
+    if "player_name" not in df.columns:
         df["player_name"] = None
 
     return df

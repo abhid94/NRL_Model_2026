@@ -60,36 +60,80 @@ class BetCard:
         ]
         if self.bets:
             has_bookmaker = any("bookmaker" in b for b in self.bets)
+            has_names = any(b.get("player_name") for b in self.bets)
             if has_bookmaker:
-                lines.append(
-                    f"{'Player':>8} {'Pos':>4} {'Bookmaker':>12} {'Odds':>6} "
-                    f"{'Edge':>6} {'Model%':>7} {'Mkt%':>6} {'Stake':>8}"
-                )
-                lines.append("-" * 70)
+                if has_names:
+                    lines.append(
+                        f"{'Player':<28} {'Pos':>4} {'Bookmaker':>12} {'Odds':>6} "
+                        f"{'Edge':>6} {'Model%':>7} {'Mkt%':>6} {'Stake':>8}"
+                    )
+                    lines.append("-" * 88)
+                else:
+                    lines.append(
+                        f"{'Player':>8} {'Pos':>4} {'Bookmaker':>12} {'Odds':>6} "
+                        f"{'Edge':>6} {'Model%':>7} {'Mkt%':>6} {'Stake':>8}"
+                    )
+                    lines.append("-" * 70)
                 for b in self.bets:
                     bk = b.get("bookmaker", "")[:12]
-                    lines.append(
-                        f"{b['player_id']:>8} {b['position_code']:>4} "
-                        f"{bk:>12} {b['odds']:>6.2f} {b['edge']*100:>5.1f}% "
-                        f"{b['model_prob']*100:>6.1f}% {b['implied_prob']*100:>5.1f}% "
-                        f"${b['stake']:>7.0f}"
-                    )
+                    player_label = _format_player_label(b, has_names)
+                    if has_names:
+                        lines.append(
+                            f"{player_label:<28} {b['position_code']:>4} "
+                            f"{bk:>12} {b['odds']:>6.2f} {b['edge']*100:>5.1f}% "
+                            f"{b['model_prob']*100:>6.1f}% {b['implied_prob']*100:>5.1f}% "
+                            f"${b['stake']:>7.0f}"
+                        )
+                    else:
+                        lines.append(
+                            f"{b['player_id']:>8} {b['position_code']:>4} "
+                            f"{bk:>12} {b['odds']:>6.2f} {b['edge']*100:>5.1f}% "
+                            f"{b['model_prob']*100:>6.1f}% {b['implied_prob']*100:>5.1f}% "
+                            f"${b['stake']:>7.0f}"
+                        )
             else:
-                lines.append(
-                    f"{'Player':>8} {'Pos':>4} {'Odds':>6} {'Edge':>6} "
-                    f"{'Model%':>7} {'Mkt%':>6} {'Stake':>8}"
-                )
-                lines.append("-" * 55)
-                for b in self.bets:
+                if has_names:
                     lines.append(
-                        f"{b['player_id']:>8} {b['position_code']:>4} "
-                        f"{b['odds']:>6.2f} {b['edge']*100:>5.1f}% "
-                        f"{b['model_prob']*100:>6.1f}% {b['implied_prob']*100:>5.1f}% "
-                        f"${b['stake']:>7.0f}"
+                        f"{'Player':<28} {'Pos':>4} {'Odds':>6} {'Edge':>6} "
+                        f"{'Model%':>7} {'Mkt%':>6} {'Stake':>8}"
                     )
+                    lines.append("-" * 73)
+                else:
+                    lines.append(
+                        f"{'Player':>8} {'Pos':>4} {'Odds':>6} {'Edge':>6} "
+                        f"{'Model%':>7} {'Mkt%':>6} {'Stake':>8}"
+                    )
+                    lines.append("-" * 55)
+                for b in self.bets:
+                    player_label = _format_player_label(b, has_names)
+                    if has_names:
+                        lines.append(
+                            f"{player_label:<28} {b['position_code']:>4} "
+                            f"{b['odds']:>6.2f} {b['edge']*100:>5.1f}% "
+                            f"{b['model_prob']*100:>6.1f}% {b['implied_prob']*100:>5.1f}% "
+                            f"${b['stake']:>7.0f}"
+                        )
+                    else:
+                        lines.append(
+                            f"{b['player_id']:>8} {b['position_code']:>4} "
+                            f"{b['odds']:>6.2f} {b['edge']*100:>5.1f}% "
+                            f"{b['model_prob']*100:>6.1f}% {b['implied_prob']*100:>5.1f}% "
+                            f"${b['stake']:>7.0f}"
+                        )
         else:
             lines.append("  No bets recommended.")
         return "\n".join(lines)
+
+
+def _format_player_label(bet: dict[str, Any], has_names: bool) -> str:
+    """Format player label for summary display."""
+    if not has_names or not bet.get("player_name"):
+        return str(bet["player_id"])
+    name = bet["player_name"]
+    team = bet.get("squad_name", "")
+    if team:
+        return f"{name} ({team})"
+    return name
 
 
 def generate_bet_card(
@@ -151,6 +195,12 @@ def generate_bet_card(
         predictions["is_eligible"]
         & (predictions["edge"] >= min_edge)
     ].copy()
+
+    # Filter by model confidence (conformal intervals)
+    if "is_confident" in df.columns:
+        n_before = len(df)
+        df = df[df["is_confident"] == True]  # noqa: E712
+        LOGGER.info("Confidence filter: %d → %d bets", n_before, len(df))
 
     if df.empty:
         return BetCard(
@@ -246,6 +296,8 @@ def generate_bet_card(
         bet: dict[str, Any] = {
             "match_id": int(row["match_id"]),
             "player_id": int(row["player_id"]),
+            "player_name": str(row.get("player_name", "")) if pd.notna(row.get("player_name")) else "",
+            "squad_name": str(row.get("squad_name", "")) if pd.notna(row.get("squad_name")) else "",
             "position_code": str(row.get("position_code", "")),
             "model_prob": round(float(row["model_prob"]), 4),
             "implied_prob": round(float(row.get("best_implied_prob", row["betfair_implied_prob"])), 4),
@@ -315,9 +367,9 @@ def _kelly_stake(
     adjusted_fraction = kelly_fraction * position_multiplier
 
     # Confidence scaling: reduce stake when prediction interval is wide
+    # Narrower interval = more confident = larger bet
     if interval_width is not None and interval_width > 0:
-        # Scale from 1.0 (interval=0) to 0.5 (interval=0.3+)
-        confidence_mult = max(0.5, 1.0 - interval_width)
+        confidence_mult = max(0.3, 1.0 - interval_width * 2)
         adjusted_fraction *= confidence_mult
 
     kelly = adjusted_fraction * edge / (odds - 1)

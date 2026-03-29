@@ -31,13 +31,13 @@ from src.features.player_features import (
     compute_typical_position,
 )
 from src.features.team_features import compute_team_features
-from src.features.matchup_features import compute_matchup_features
+from src.features.matchup_features import compute_matchup_features, compute_position_opponent_weakness
 from src.features.game_context_features import (
     compute_game_context_features,
     compute_schedule_features,
     compute_venue_features,
 )
-from src.features.edge_features import add_player_edge_features
+from src.features.edge_features import add_player_edge_features, compute_edge_attack_shift
 from src.features.lineup_features import add_lineup_features_to_player_observations
 from src.features.discipline_features import compute_discipline_features
 from src.features.market_features import (
@@ -397,9 +397,18 @@ def build_feature_store(
     # 8. Add edge features (augments the DataFrame)
     try:
         df = add_player_edge_features(df, season=season, max_round=as_of_round, window=5)
-        logger.info(f"After edge features: {len(df)} rows")
+        logger.info(f"After edge features (5-window): {len(df)} rows")
     except Exception:
         logger.warning(f"Edge features unavailable for {season} — skipping")
+
+    # 8a. Add 10-window edge features + edge attack shift
+    try:
+        df = add_player_edge_features(df, season=season, max_round=as_of_round, window=10)
+        df = compute_edge_attack_shift(df)
+        logger.info(f"After edge shift features: {len(df)} rows, "
+                    f"shift non-null={df['edge_attack_shift'].notna().sum()}")
+    except Exception:
+        logger.warning(f"Edge shift features unavailable for {season} — skipping")
 
     # 8b. Add discipline features (sin bins, on-reports)
     try:
@@ -409,6 +418,17 @@ def build_feature_store(
             logger.info(f"After discipline features: {len(df)} rows")
     except Exception:
         logger.warning(f"Discipline features unavailable for {season} — skipping")
+
+    # 8c. Add position-specific opponent weakness features
+    try:
+        pos_opp_df = compute_position_opponent_weakness(conn, season, as_of_round=as_of_round)
+        if not pos_opp_df.empty:
+            df = df.merge(pos_opp_df, on=['match_id', 'player_id'], how='left')
+            opp_pos_cols = [c for c in df.columns if c.startswith('opp_conceded_to_position')]
+            logger.info(f"After position-opponent weakness: {len(df)} rows, "
+                        f"features={opp_pos_cols}")
+    except Exception:
+        logger.warning(f"Position-opponent weakness features unavailable for {season} — skipping")
 
     # 9. Add lineup features (augments the DataFrame)
     try:

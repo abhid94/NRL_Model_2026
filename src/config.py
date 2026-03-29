@@ -32,6 +32,22 @@ JERSEY_TO_EDGE: Mapping[int, str] = {
     13: "middle",  # Lock
 }
 
+# Confidence that the static jersey-to-edge mapping reflects actual deployment.
+# Wings: very reliable (rarely swap). Centres: mostly reliable.
+# Second rowers: frequently swapped between edges by coaches.
+JERSEY_EDGE_CONFIDENCE: Mapping[int, float] = {
+    2: 0.90,   # Right Wing — very reliable
+    3: 0.85,   # Right Centre — mostly reliable
+    4: 0.85,   # Left Centre — mostly reliable
+    5: 0.90,   # Left Wing — very reliable
+    11: 0.60,  # Left Second Row — often swapped
+    12: 0.60,  # Right Second Row — often swapped
+    8: 0.95,   # Prop — always middle
+    9: 0.95,   # Prop — always middle
+    10: 0.95,  # Prop — always middle
+    13: 0.95,  # Lock — always middle
+}
+
 
 @dataclass(frozen=True)
 class PositionInfo:
@@ -73,7 +89,7 @@ MAX_ROUND_EXPOSURE_PCT: float = 0.20
 MAX_BETS_PER_ROUND: int = 15
 MAX_BETS_PER_MATCH: int = 4
 MIN_STAKE: float = 5.0
-MIN_EDGE_THRESHOLD: float = 0.05
+MIN_EDGE_THRESHOLD: float = 0.07  # Raised from 0.05 — backtest-optimized for ensemble model
 
 # Position eligibility for ATS betting
 # Only bet: backs + halves + back-rowers. Never bet: props, hookers, interchange, reserves.
@@ -141,22 +157,23 @@ BOOKMAKER_DISPLAY_NAMES: dict[str, str] = {
 }
 # Margin correction: bookmaker implied probs are ~12-18% inflated vs Betfair's 4-8%
 # Multiply bookmaker implied_prob by this factor to approximate Betfair scale.
-BOOKMAKER_MARGIN_CORRECTION: float = 0.88
+BOOKMAKER_MARGIN_CORRECTION: float = 0.84
 
-# Per-bookmaker margin corrections (updated from actual overround data).
+# Per-bookmaker margin corrections — blended (70% prior 0.88 + 30% 2026 actual, 3 rounds).
 # Values represent 1/overround — multiply implied_prob by this to get fair prob.
-# Initialized to BOOKMAKER_MARGIN_CORRECTION; updated at runtime by
+# 2026 actual: all bookmakers overpricing ATS (avg implied 24-30% vs actual 18-21%).
+# Will be refined as more 2026 rounds accumulate; updated at runtime by
 # compute_bookmaker_margins() from actual odds data.
 BOOKMAKER_MARGIN_CORRECTIONS: dict[str, float] = {
-    "sportsbet": 0.88,
-    "tab": 0.88,
-    "ladbrokes_au": 0.88,
-    "pointsbetau": 0.88,
-    "betr_au": 0.88,
-    "tabtouch": 0.88,
-    "unibet": 0.88,
-    "betright": 0.88,
-    "bet365": 0.88,
+    "sportsbet": 0.857,
+    "tab": 0.798,
+    "ladbrokes_au": 0.861,
+    "pointsbetau": 0.846,
+    "betr_au": 0.849,
+    "tabtouch": 0.825,
+    "unibet": 0.825,
+    "betright": 0.840,
+    "bet365": 0.880,
 }
 
 # ---------------------------------------------------------------------------

@@ -444,6 +444,17 @@ def compute_game_context_features(
         f"ewm_opponent_tries_conceded_{EWM_SPAN}",
     ])
 
+    # Defensive momentum: short-term vs medium-term concession rate
+    # Positive = opponent conceding MORE tries recently (defence worsening)
+    _momentum_pairs = [(3, 5), (3, 10)]
+    for short_w, long_w in _momentum_pairs:
+        short_col = f"opponent_tries_conceded_{short_w}"
+        long_col = f"opponent_tries_conceded_{long_w}"
+        momentum_col = f"opp_defensive_momentum_{short_w}v{long_w}"
+        if short_col in features.columns and long_col in features.columns:
+            features[momentum_col] = features[short_col] - features[long_col]
+            feature_columns.append(momentum_col)
+
     # Add scoring environment ratio
     if "scoring_environment_ratio" in features.columns:
         feature_columns.append("scoring_environment_ratio")
