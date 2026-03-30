@@ -121,7 +121,7 @@ def get_default_model(use_optuna: bool = False) -> BaseModel:
                     max_depth=4,
                     reg_alpha=3.0,
                     reg_lambda=7.0,
-                    min_child_samples=80,
+                    min_child_samples=100,
                     edge_weight=0.3,
                     min_edge=0.03,
                 ),

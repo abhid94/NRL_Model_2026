@@ -554,7 +554,7 @@ def _get_base_observations(
             ps.squad_id,
             ps.opponent_squad_id,
             m.round_number,
-            CASE WHEN ps.side = 'home' THEN 1 ELSE 0 END as is_home,
+            CASE WHEN ps.squad_id = m.home_squad_id THEN 1 ELSE 0 END as is_home,
             ps.tries
         FROM {player_stats_table} ps
         JOIN matches_{season} m ON ps.match_id = m.match_id
