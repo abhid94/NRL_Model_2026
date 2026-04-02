@@ -175,20 +175,13 @@ class CalibratedModel(BaseModel):
         else:
             calibrated = raw_probs
 
-        # Scoring environment adjustment: if observed try rate in data
-        # diverges from calibration-period rate by >2pp, apply multiplicative correction
-        if self._scoring_env_adjust and self._cal_try_rate is not None:
-            env_ratio = X.get("scoring_environment_ratio")
-            if env_ratio is not None and not env_ratio.isna().all():
-                mean_ratio = float(env_ratio.dropna().mean())
-                # If scoring environment is higher (e.g., 1.075 for 2026),
-                # scale probabilities up proportionally
-                if abs(mean_ratio - 1.0) > 0.02:
-                    calibrated = np.clip(calibrated * mean_ratio, 0.0, 1.0)
-                    LOGGER.info(
-                        "Scoring environment adjustment: ratio=%.3f, scaling calibrated probs",
-                        mean_ratio,
-                    )
+        # NOTE: scoring_environment_ratio post-calibration adjustment REMOVED.
+        # Multiplying calibrated probabilities by an environment ratio distorts
+        # the calibrator's output and causes overconfidence at the tails.
+        # The scoring environment is already captured by model features.
+
+        # Hard cap: no NRL player has >65% ATS probability (domain constraint)
+        calibrated = np.clip(calibrated, 0.0, 0.65)
 
         return calibrated
 
