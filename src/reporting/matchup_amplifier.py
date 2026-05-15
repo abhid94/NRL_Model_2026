@@ -198,13 +198,27 @@ def apply_amplifier_to_dataframe(
     edge_label = out["jersey_number"].apply(jersey_to_edge_label)
     worst_edge = out.apply(opponent_worst_edge, axis=1)
 
+    def _series_or_default(col: str, default) -> pd.Series:
+        if col in out.columns:
+            return out[col]
+        return pd.Series([default] * len(out), index=out.index)
+
+    position_codes = _series_or_default("position_code", "")
+    blowout_flags = _series_or_default("blowout_risk_flag", "LOW")
+    jersey_scores = _series_or_default("jersey_matchup_score", 0.0)
+    repeat_set_scores = _series_or_default("repeat_set_pressure_score", 0.0)
+    rest_factors = _series_or_default("rest_advantage_factor", 1.0)
+
     out["edge_fit_factor"] = [
         compute_edge_fit(player_edge=p, opp_worst_edge=w)
         for p, w in zip(edge_label, worst_edge)
     ]
     out["env_fit_factor"] = [
-        compute_env_fit(position_code=str(p) if pd.notna(p) else "", blowout_risk_flag=str(b) if pd.notna(b) else "LOW")
-        for p, b in zip(out.get("position_code", []), out.get("blowout_risk_flag", []))
+        compute_env_fit(
+            position_code=str(p) if pd.notna(p) else "",
+            blowout_risk_flag=str(b) if pd.notna(b) else "LOW",
+        )
+        for p, b in zip(position_codes, blowout_flags)
     ]
 
     out["amplifier"] = [
@@ -218,9 +232,9 @@ def apply_amplifier_to_dataframe(
         for ef, evf, js, rsps, raf in zip(
             out["edge_fit_factor"],
             out["env_fit_factor"],
-            out.get("jersey_matchup_score", pd.Series([0.0] * len(out))),
-            out.get("repeat_set_pressure_score", pd.Series([0.0] * len(out))),
-            out.get("rest_advantage_factor", pd.Series([1.0] * len(out))),
+            jersey_scores,
+            repeat_set_scores,
+            rest_factors,
         )
     ]
 
