@@ -51,6 +51,15 @@ REST_FACTOR_BYE_BONUS: float = 1.10
 SURFACED_THRESHOLD_PP: float = 10.0
 COMBO_THRESHOLD_PP: float = 5.0
 
+# Tilt blend: how much of the amplifier signal actually shifts the edge.
+# 0.0 = amplifier has no effect; 1.0 = full multiplier.
+# 0.4 means ±25-30% shift max, so strong raw-edge picks (e.g., +20pp) survive
+# even with a 0.7× softening (effective = 20 * (0.6 + 0.4*0.7) = +17.6pp).
+# Retro on R6-R10 showed full-multiplier mode flipped wins to losses by
+# substituting strong raw-edge picks with marginal amplifier-boosted ones;
+# the tilt approach lets raw-edge anchor while amplifier resolves ties.
+AMPLIFIER_TILT: float = 0.4
+
 PickTier = Literal["surfaced", "combo_only", "skipped"]
 
 
@@ -175,9 +184,20 @@ def opponent_worst_edge(pack_row: pd.Series) -> str:
     return max(cols, key=lambda k: cols[k])
 
 
-def compute_effective_edge_pp(model_edge_pp: float, amplifier: float) -> float:
-    """Multiply raw model edge by the amplifier to get effective edge."""
-    return float(model_edge_pp) * float(amplifier)
+def compute_effective_edge_pp(
+    model_edge_pp: float, amplifier: float, *, tilt: float = AMPLIFIER_TILT
+) -> float:
+    """Blend raw model edge with the matchup amplifier.
+
+    ``effective = model_edge_pp * (1 - tilt + tilt * amplifier)``
+
+    With ``tilt=0.4`` (default), a 1.65× amplifier becomes a 1.26× multiplier
+    and a 0.60× amplifier becomes a 0.84× multiplier. This keeps strong raw
+    edges anchored — the amplifier acts as a tilt, not a full multiplier.
+    See AMPLIFIER_TILT docstring for the retro evidence behind this default.
+    """
+    blended = 1.0 - tilt + tilt * float(amplifier)
+    return float(model_edge_pp) * blended
 
 
 def apply_amplifier_to_dataframe(
@@ -241,6 +261,9 @@ def apply_amplifier_to_dataframe(
     # model_edge in the predictions CSV is fractional (0.157), convert to pp.
     edge_pp = out[model_edge_col].astype(float) * 100.0
     out["model_edge_pp"] = edge_pp
-    out["effective_edge_pp"] = edge_pp * out["amplifier"]
+    # Tilt blend keeps strong raw-edge picks anchored — see AMPLIFIER_TILT.
+    out["effective_edge_pp"] = [
+        compute_effective_edge_pp(e, a) for e, a in zip(edge_pp, out["amplifier"])
+    ]
     out["pick_tier"] = out["effective_edge_pp"].apply(classify_pick_tier)
     return out

@@ -1173,9 +1173,22 @@ def _compute_composite_features(pack: pd.DataFrame) -> pd.DataFrame:
         p["expected_team_tries_in_match"] - p["expected_opp_tries_in_match"]
     )
 
+    # Effective margin combines expected-tries margin with team strength
+    # differential (recent point margin avg). Captures blowouts where defences
+    # look similar (so expected_tries margin is small) but ONE team has been
+    # winning by 15+ recently. Converts points to try-equivalents at ~6 pts/try.
+    if "team_avg_margin_last_3" in p.columns and "opp_avg_margin_last_3" in p.columns:
+        strength_diff_pts = p["team_avg_margin_last_3"].fillna(0) - p[
+            "opp_avg_margin_last_3"
+        ].fillna(0)
+        strength_diff_tries = strength_diff_pts / 6.0
+        p["effective_match_margin_tries"] = 0.5 * p["expected_match_margin_tries"] + 0.5 * strength_diff_tries
+    else:
+        p["effective_match_margin_tries"] = p["expected_match_margin_tries"]
+
     p["blowout_risk_flag"] = pd.cut(
-        p["expected_match_margin_tries"].abs(),
-        bins=[-np.inf, 1.0, 2.5, np.inf],
+        p["effective_match_margin_tries"].abs(),
+        bins=[-np.inf, 1.0, 2.0, np.inf],
         labels=["LOW", "MED", "HIGH"],
     )
 

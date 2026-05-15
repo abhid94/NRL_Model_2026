@@ -215,5 +215,21 @@ def test_apply_amplifier_to_dataframe_smoke() -> None:
     assert out.iloc[1]["amplifier"] < 1.0
 
 
-def test_compute_effective_edge_pp_simple_product() -> None:
-    assert compute_effective_edge_pp(15.7, 0.7) == pytest.approx(10.99)
+def test_compute_effective_edge_pp_blend_at_default_tilt() -> None:
+    """With AMPLIFIER_TILT=0.4, amp=0.7 gives multiplier=0.6+0.4*0.7=0.88.
+
+    15.7 * 0.88 = 13.816. The amplifier acts as a 25-30% tilt, not a full
+    multiplier — strong raw-edge picks survive a soft matchup.
+    """
+    assert compute_effective_edge_pp(15.7, 0.7) == pytest.approx(13.816)
+
+
+def test_compute_effective_edge_pp_full_multiplier_when_tilt_one() -> None:
+    """tilt=1.0 reproduces the original full-multiplier behaviour."""
+    assert compute_effective_edge_pp(15.7, 0.7, tilt=1.0) == pytest.approx(10.99)
+
+
+def test_compute_effective_edge_pp_no_change_when_tilt_zero() -> None:
+    """tilt=0.0 means the amplifier has no effect."""
+    assert compute_effective_edge_pp(15.7, 0.7, tilt=0.0) == pytest.approx(15.7)
+    assert compute_effective_edge_pp(15.7, 1.5, tilt=0.0) == pytest.approx(15.7)
