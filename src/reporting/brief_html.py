@@ -180,7 +180,13 @@ def _build_game_contexts(
         }
 
         expected_tries = float(home_view.get("expected_match_total_tries", 0.0) or 0.0)
-        expected_margin = float(home_view.get("expected_match_margin_tries", 0.0) or 0.0)
+        # Display the BLENDED margin (tries-math + form differential) so the
+        # number matches the blowout flag. Falls back to the simple tries-math
+        # margin if effective_match_margin_tries is not present (older packs).
+        effective_margin = home_view.get("effective_match_margin_tries")
+        if pd.isna(effective_margin) or effective_margin is None:
+            effective_margin = home_view.get("expected_match_margin_tries", 0.0)
+        expected_margin = float(effective_margin or 0.0)
         blowout = str(home_view.get("blowout_risk_flag", "LOW"))
 
         match_amp_rows = amplified[amplified["match_id"] == match_id].copy()
@@ -188,6 +194,13 @@ def _build_game_contexts(
         surfaced = match_amp_rows[match_amp_rows["pick_tier"] == "surfaced"].head(6)
         downgraded = match_amp_rows[match_amp_rows["pick_tier"] != "surfaced"]
         downgraded = downgraded[downgraded["model_edge_pp"] >= 8.0].head(8)
+
+        # Pure "who will score?" ranking — every player in the match's team
+        # lists sorted by raw model probability. Ignores odds/value entirely;
+        # answers "if I had to pick a scorer with no betting market, who?"
+        most_likely_rows = match_amp_rows.sort_values(
+            "model_prob", ascending=False
+        )
 
         games.append(
             {
@@ -229,6 +242,7 @@ def _build_game_contexts(
                 ),
                 "surfaced_picks": [_row_to_pick(r) for _, r in surfaced.iterrows()],
                 "downgraded_picks": [_row_to_pick(r) for _, r in downgraded.iterrows()],
+                "most_likely_picks": [_row_to_pick(r) for _, r in most_likely_rows.iterrows()],
             }
         )
 

@@ -94,6 +94,18 @@
   Generated {{ generated_at }} · pack: {{ pack_rows }} rows × {{ pack_cols }} cols ·
   amplifier ∈ [0.60, 1.65] · effective_edge_pp ≥ +10pp = surfaced, +5..+10 = combo-only, &lt; +5 = skipped.
 </p>
+<div style="background: #fef3c7; border-left: 4px solid #d97706; padding: 0.75rem 1rem; border-radius: 4px; margin: 1rem 0 1.5rem; font-size: 0.9rem;">
+  <strong>How to read this brief — two distinct views per game:</strong>
+  <ol style="margin: 0.4rem 0 0; padding-left: 1.2rem;">
+    <li><strong>Value Picks</strong> — players where the model thinks the bookmaker has under-priced them.
+        Ranked by <em>effective edge</em> (model edge × matchup amplifier).
+        Best for finding +EV singles where the price has value left in it.</li>
+    <li><strong>Most Likely to Score</strong> — every player in the match's team list ranked by raw model probability,
+        ignoring odds completely. Best for combo construction or when you just want to know "who's going to score?"</li>
+  </ol>
+  A short-priced winger at $1.50 / 60% model probability has high <em>probability</em> but low <em>value</em>; a $4 second-rower
+  with 28% model probability has lower probability but high <em>value</em>. Pick from the view that matches your goal.
+</div>
 
 <h2>Round-Wide Slates (drop into a betslip, build trixies/quads)</h2>
 
@@ -159,7 +171,18 @@
   <div class="chart">{{ game.jersey_heatmap_home_svg | safe }}</div>
   <div class="chart">{{ game.jersey_heatmap_away_svg | safe }}</div>
 
-  <h3>Picks the brief <span style="color: var(--surfaced)">SURFACES</span></h3>
+  <h3>
+    <span style="color: var(--surfaced)">VALUE PICKS</span>
+    <span style="font-weight: 400; font-size: 0.85rem; color: var(--muted);">
+      — best edge vs bookmaker, adjusted by matchup quality (NOT raw probability)
+    </span>
+  </h3>
+  <p style="margin: 0 0 0.5rem; font-size: 0.82rem; color: var(--muted);">
+    These are the picks where the model thinks the bookmaker has under-priced the player.
+    Model edge = model probability minus the bookmaker's devigged implied probability.
+    Effective = model edge tilted by the matchup amplifier. Sorted by effective edge.
+    <strong>For raw "who will score?" rankings see the next section below.</strong>
+  </p>
   {% if game.surfaced_picks %}
   <table>
     <thead>
@@ -181,11 +204,52 @@
     </tbody>
   </table>
   {% else %}
-    <p>No surfaced picks.</p>
+    <p>No surfaced value picks (no player clears +10pp effective edge).</p>
+  {% endif %}
+
+  <h3>
+    Most Likely to Score
+    <span style="font-weight: 400; font-size: 0.85rem; color: var(--muted);">
+      — ranked by raw model probability, ignoring odds and value
+    </span>
+  </h3>
+  <p style="margin: 0 0 0.5rem; font-size: 0.82rem; color: var(--muted);">
+    Every player in the match's team list, sorted by the model's pure
+    probability of scoring at least one try. Use this when you want to know
+    "who will score?" with no betting-value lens. For multi-leg combos
+    you can compose from this list and check the slate-level partial-hit
+    probabilities at the top of the brief.
+  </p>
+  {% if game.most_likely_picks %}
+  <table>
+    <thead>
+      <tr><th class="num">#</th><th>Player</th><th>Pos #</th><th class="num">Model %</th><th class="num">Implied %</th><th class="num">Odds (ref)</th></tr>
+    </thead>
+    <tbody>
+    {% for pick in game.most_likely_picks %}
+      <tr>
+        <td class="num">{{ loop.index }}</td>
+        <td>{{ pick.player_name }} ({{ pick.squad_name }})</td>
+        <td>{{ pick.position_code }} #{{ pick.jersey_number }}</td>
+        <td class="num"><strong>{{ '%.1f' | format(pick.model_prob * 100) }}%</strong></td>
+        <td class="num">{{ '%.1f' | format(100.0 / pick.best_odds) if pick.best_odds > 1.0 else '—' }}{% if pick.best_odds > 1.0 %}%{% endif %}</td>
+        <td class="num">${{ '%.2f' | format(pick.best_odds) if pick.best_odds > 1.0 else '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p>No model predictions available for this match.</p>
   {% endif %}
 
   <details>
-    <summary>Picks the brief <span style="color: var(--downgraded)">DOWNGRADES</span> ({{ game.downgraded_picks | length }})</summary>
+    <summary>Mid-edge candidates the value section <span style="color: var(--downgraded)">demoted</span> ({{ game.downgraded_picks | length }})</summary>
+    <p style="font-size: 0.82rem; color: var(--muted); margin: 0.4rem 0;">
+      These players had a raw model edge ≥ +8pp but fell below the +10pp
+      surfaced threshold once the matchup amplifier and tilt blend were
+      applied. They are still candidates for combos / SGMs, just not as
+      strong as the surfaced value picks above.
+    </p>
     {% if game.downgraded_picks %}
     <table>
       <thead>
