@@ -250,6 +250,88 @@ class GBMModel(BaseModel):
         return df
 
 
+class ProfitGBMModel(GBMModel):
+    """GBMModel with profit-weighted sample weights.
+
+    Gives higher training weight to samples where the model's prediction
+    diverges from market implied probability, aligning model training with
+    the actual betting objective.
+
+    Parameters
+    ----------
+    edge_weight : float
+        How much to upweight high-edge samples (0.0-1.0).
+    min_edge : float
+        Minimum edge threshold for upweighting.
+    **kwargs
+        Additional GBMModel parameters.
+    """
+
+    def __init__(self, edge_weight: float = 0.3, min_edge: float = 0.03, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._edge_weight = edge_weight
+        self._min_edge = min_edge
+
+    def fit(
+        self,
+        X: pd.DataFrame,
+        y: np.ndarray,
+        sample_weight: np.ndarray | None = None,
+        **kwargs,
+    ) -> None:
+        """Fit LightGBM with profit-weighted samples.
+
+        If ``betfair_implied_prob`` is present in *X*, samples where the
+        actual outcome diverges from the market implied probability by at
+        least ``min_edge`` receive higher weight, steering the model
+        toward patterns that matter for betting profit.
+
+        Parameters
+        ----------
+        X : pd.DataFrame
+            Feature store DataFrame.
+        y : array-like
+            Binary target (0/1).
+        sample_weight : array-like, optional
+            Per-sample weights (e.g., recency weights). Profit weights
+            are multiplied on top of these.
+        **kwargs
+            Forwarded to ``GBMModel.fit``.
+        """
+        # Compute profit weights from betfair_implied_prob if available
+        if "betfair_implied_prob" in X.columns:
+            implied = X["betfair_implied_prob"].values
+            valid = ~np.isnan(implied)
+
+            profit_weight = np.ones(len(y))
+
+            # Upweight samples where actual outcome diverges from market
+            # For scorers (y=1): upweight if market had low implied prob (underpriced by market)
+            # For non-scorers (y=0): upweight if market had high implied prob (overpriced by market)
+            if valid.sum() > 0:
+                divergence = np.abs(y - implied)
+                high_divergence = divergence >= self._min_edge
+                profit_weight[valid & high_divergence] = (
+                    1.0 + self._edge_weight * divergence[valid & high_divergence] * 5
+                )
+
+            # Combine with existing sample_weight
+            if sample_weight is not None:
+                sample_weight = np.asarray(sample_weight, dtype=float) * profit_weight
+            else:
+                sample_weight = profit_weight
+
+            LOGGER.info(
+                "ProfitGBMModel: applied profit weights (mean=%.3f, max=%.3f, "
+                "%d upweighted samples)",
+                sample_weight.mean(),
+                sample_weight.max(),
+                (profit_weight > 1.0).sum(),
+            )
+
+        super().fit(X, y, sample_weight=sample_weight, **kwargs)
+
+
 class GBMModelNoBetfair(GBMModel):
     """LightGBM model excluding all Betfair features (ablation study)."""
 

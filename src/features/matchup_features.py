@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from sqlite3 import Connection
 from typing import Sequence
 
+import numpy as np
 import pandas as pd
 
 from .. import db
-from ..config import DEFAULT_PLAYER_FEATURE_WINDOWS
+from ..config import DEFAULT_PLAYER_FEATURE_WINDOWS, position_from_jersey
 
 LOGGER = logging.getLogger(__name__)
 
@@ -283,3 +284,138 @@ def compute_matchup_features(
         as_of_round,
     )
     return features.reset_index(drop=True)
+
+
+def compute_position_opponent_weakness(
+    connection: Connection,
+    year: int | str,
+    *,
+    windows: Sequence[int] = (3, 5),
+    as_of_round: int | None = None,
+) -> pd.DataFrame:
+    """Compute how many tries each position group scores against each opponent.
+
+    For each player-match observation, produces features like:
+    "wings score X tries per game against this opponent (last 5 matches)".
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        Database connection.
+    year : int | str
+        Season year.
+    windows : Sequence[int]
+        Rolling window sizes.
+    as_of_round : int | None
+        If provided, only return features for this round.
+
+    Returns
+    -------
+    pd.DataFrame
+        Keyed by (match_id, player_id) with position-specific opponent weakness features.
+    """
+    normalized_year = db.normalize_year(year)
+    player_stats = db.get_table("player_stats", normalized_year)
+    matches = db.get_table("matches", normalized_year)
+
+    # Get all player-match rows with position and opponent info
+    query = f"""
+        SELECT
+            ps.match_id,
+            ps.player_id,
+            ps.squad_id,
+            ps.opponent_squad_id,
+            ps.jumper_number,
+            ps.tries,
+            m.round_number
+        FROM {player_stats} ps
+        JOIN {matches} m ON ps.match_id = m.match_id
+        ORDER BY m.round_number, ps.match_id
+    """
+    df = db.fetch_df(connection, query)
+
+    if df.empty:
+        return pd.DataFrame()
+
+    # Map jersey to position group
+    df["position_group"] = df["jumper_number"].apply(
+        lambda j: _position_group_from_jersey(j)
+    )
+
+    # Aggregate: tries scored by each position_group against each opponent per match
+    # Group by (match_id, opponent_squad_id, position_group) to get total tries
+    pos_tries = (
+        df.groupby(["match_id", "opponent_squad_id", "position_group", "round_number"],
+                    as_index=False)["tries"]
+        .sum()
+        .rename(columns={"tries": "pos_tries_scored"})
+    )
+
+    # Also flag: did any player in this position score? (binary)
+    pos_scored = (
+        df.groupby(["match_id", "opponent_squad_id", "position_group", "round_number"],
+                    as_index=False)["tries"]
+        .apply(lambda x: int((x > 0).any()))
+        .rename(columns={"tries": "pos_any_scorer"})
+    )
+
+    pos_stats = pos_tries.merge(
+        pos_scored,
+        on=["match_id", "opponent_squad_id", "position_group", "round_number"],
+        how="left",
+    )
+
+    # Sort by opponent and round for rolling computation
+    pos_stats.sort_values(
+        ["opponent_squad_id", "position_group", "round_number", "match_id"],
+        inplace=True,
+    )
+
+    # Compute rolling avg tries conceded to each position group per opponent
+    grouped = pos_stats.groupby(
+        ["opponent_squad_id", "position_group"], group_keys=False
+    )
+
+    for window in windows:
+        pos_stats[f"opp_conceded_to_position_rolling_{window}"] = grouped[
+            "pos_tries_scored"
+        ].transform(
+            lambda s: s.shift(1).rolling(window=window, min_periods=1).mean()
+        )
+
+    # Now join back to individual player observations
+    # Each player gets the opponent's concession to their position group
+    player_base = df[["match_id", "player_id", "opponent_squad_id", "position_group"]].copy()
+
+    # Merge: player's position_group × opponent_squad_id → rolling concession
+    merge_cols = ["match_id", "opponent_squad_id", "position_group"]
+    feature_cols = [c for c in pos_stats.columns if c.startswith("opp_conceded_to_position")]
+    pos_features = pos_stats[merge_cols + feature_cols].drop_duplicates(subset=merge_cols)
+
+    result = player_base.merge(pos_features, on=merge_cols, how="left")
+
+    # Filter to specific round if requested
+    if as_of_round is not None:
+        round_matches = df[df["round_number"] == as_of_round]["match_id"].unique()
+        result = result[result["match_id"].isin(round_matches)]
+
+    # Drop join columns not needed in output
+    result = result.drop(columns=["opponent_squad_id", "position_group"], errors="ignore")
+
+    LOGGER.info(
+        "Computed position-opponent weakness for %d rows (season=%s, round=%s)",
+        len(result), year, as_of_round,
+    )
+    return result.reset_index(drop=True)
+
+
+def _position_group_from_jersey(jersey_number: int | None) -> str:
+    """Map jersey number to a position group for opponent weakness analysis."""
+    if jersey_number is None:
+        return "OTHER"
+    info = position_from_jersey(jersey_number)
+    # Collapse to broader groups matching POSITION_TRY_RATES keys
+    code = info.code
+    if code in ("WG", "FB", "CE", "FE", "HB", "SR", "LK", "HK", "PR"):
+        return code
+    return "OTHER"

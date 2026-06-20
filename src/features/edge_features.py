@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src import config
@@ -446,9 +447,12 @@ def add_player_edge_features(
     if "jumper_number" not in player_df.columns:
         raise ValueError("player_df must include 'jumper_number' column")
 
-    # Classify player edges
+    # Classify player edges and add confidence weight
     player_df = player_df.copy()
     player_df["player_edge"] = player_df["jumper_number"].apply(classify_jersey_to_edge)
+    player_df["edge_confidence"] = player_df["jumper_number"].apply(
+        lambda j: config.JERSEY_EDGE_CONFIDENCE.get(j, 0.5) if j is not None else 0.5
+    )
 
     # Get team edge attack profiles
     attack_profiles = compute_team_edge_attack_profiles(
@@ -537,18 +541,205 @@ def add_player_edge_features(
 
     # Edge matchup score: team edge attack strength × opponent edge defensive weakness
     # Higher = favorable matchup for this player's edge
-    # Normalize by average: if team scores 50% tries from left (vs 25% avg), and opponent concedes
-    # more to left edge, this is a positive signal
     player_df[f"edge_matchup_score_rolling_{window}"] = (
         player_df[f"team_edge_try_share_rolling_{window}"]
         * player_df[f"opponent_edge_conceded_rolling_{window}"]
     )
 
-    # Clean up intermediate columns if desired (keep for transparency)
-    # Drop the full attack/defence profile columns to reduce clutter
-    cols_to_drop = [col for col in player_df.columns if col.endswith("_team") or col.endswith("_opponent")]
-    # Actually, let's keep them for now since they don't have those suffixes
+    # Soft edge matchup: weight the hard matchup score by edge confidence
+    # For second rowers (60% confidence), this dampens the signal appropriately
+    player_df[f"soft_edge_matchup_score_rolling_{window}"] = (
+        player_df[f"edge_matchup_score_rolling_{window}"]
+        * player_df["edge_confidence"]
+    )
 
     logger.info(f"Added edge features: {player_df['player_edge'].value_counts().to_dict()}")
 
     return player_df
+
+
+def compute_edge_attack_shift(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute edge attack momentum: short-term vs long-term edge try share.
+
+    Calculates the difference between a team's 5-match and 10-match rolling
+    edge try share for the player's assigned edge. A positive shift means
+    the team is increasingly attacking through this edge in recent matches,
+    which the market may not have adjusted to yet.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Player-level data that has already been through ``add_player_edge_features()``.
+        Expected columns: ``team_edge_try_share_rolling_5`` and optionally
+        ``team_edge_try_share_rolling_10``.
+
+    Returns
+    -------
+    pd.DataFrame
+        Input dataframe with an additional ``edge_attack_shift`` column.
+        Set to NaN when ``team_edge_try_share_rolling_10`` is missing from
+        the dataframe.
+
+    Notes
+    -----
+    - Must be called AFTER ``add_player_edge_features()`` since it depends on
+      the ``team_edge_try_share_rolling_*`` columns.
+    - A positive shift indicates short-term edge attack emphasis exceeding the
+      longer-term baseline -- potential market inefficiency signal.
+    """
+    df = df.copy()
+
+    col_5 = "team_edge_try_share_rolling_5"
+    col_10 = "team_edge_try_share_rolling_10"
+
+    if col_10 not in df.columns:
+        logger.warning(
+            f"Column '{col_10}' not found — setting edge_attack_shift to NaN. "
+            "Call add_player_edge_features() with window=10 to populate it."
+        )
+        df["edge_attack_shift"] = float("nan")
+        return df
+
+    if col_5 not in df.columns:
+        logger.warning(
+            f"Column '{col_5}' not found — setting edge_attack_shift to NaN. "
+            "Call add_player_edge_features() with window=5 to populate it."
+        )
+        df["edge_attack_shift"] = float("nan")
+        return df
+
+    df["edge_attack_shift"] = df[col_5] - df[col_10]
+
+    logger.info(
+        f"Computed edge_attack_shift for {len(df)} observations: "
+        f"mean={df['edge_attack_shift'].mean():.4f}, "
+        f"std={df['edge_attack_shift'].std():.4f}, "
+        f"non-null={df['edge_attack_shift'].notna().sum()}"
+    )
+
+    return df
+
+
+def compute_edge_missed_tackles(
+    season: int, max_round: int | None = None, window: int = 5
+) -> pd.DataFrame:
+    """Compute missed tackles by edge for each team-match.
+
+    For each team, counts missed tackles by players on each edge
+    (left/right/middle) over previous N matches. This captures
+    defensive vulnerability by edge zone.
+
+    Parameters
+    ----------
+    season : int
+        The season year.
+    max_round : int | None
+        If provided, only use data from rounds < max_round.
+    window : int, default 5
+        Rolling window size.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns: match_id, squad_id, edge_missed_tackles_{edge}_rolling_{window},
+                 edge_tackles_{edge}_rolling_{window}
+    """
+    logger.info(
+        f"Computing edge missed tackles for {season}, "
+        f"max_round={max_round}, window={window}"
+    )
+
+    round_filter = f"AND m.round_number < {max_round}" if max_round else ""
+    query = f"""
+    SELECT
+        ps.match_id,
+        ps.squad_id,
+        ps.jumper_number,
+        ps.missed_tackles,
+        ps.tackles,
+        m.round_number,
+        m.utc_start_time
+    FROM player_stats_{season} ps
+    JOIN matches_{season} m ON ps.match_id = m.match_id
+    WHERE 1=1
+        {round_filter}
+    ORDER BY ps.squad_id, m.utc_start_time
+    """
+
+    with get_connection() as conn:
+        df = fetch_df(conn, query)
+
+    if df.empty:
+        return pd.DataFrame()
+
+    # Classify edge
+    df["edge"] = df["jumper_number"].apply(classify_jersey_to_edge)
+
+    # Aggregate missed tackles and total tackles per edge per team-match
+    edge_stats = (
+        df.groupby(["match_id", "squad_id", "edge", "round_number"], as_index=False)
+        .agg(
+            edge_missed=("missed_tackles", "sum"),
+            edge_tackles=("tackles", "sum"),
+        )
+    )
+
+    # Pivot to wide format
+    missed_pivot = edge_stats.pivot_table(
+        index=["match_id", "squad_id", "round_number"],
+        columns="edge",
+        values="edge_missed",
+        fill_value=0,
+    )
+    tackles_pivot = edge_stats.pivot_table(
+        index=["match_id", "squad_id", "round_number"],
+        columns="edge",
+        values="edge_tackles",
+        fill_value=0,
+    )
+
+    # Combine and flatten
+    result = missed_pivot.reset_index()
+    result.columns.name = None
+
+    for edge in ["left", "right", "middle", "other"]:
+        if edge not in result.columns:
+            result[edge] = 0
+        col = f"missed_{edge}"
+        result = result.rename(columns={edge: col})
+
+    tackles_flat = tackles_pivot.reset_index()
+    tackles_flat.columns.name = None
+    for edge in ["left", "right", "middle", "other"]:
+        if edge not in tackles_flat.columns:
+            tackles_flat[edge] = 0
+        tackles_flat = tackles_flat.rename(columns={edge: f"tackles_{edge}"})
+
+    result = result.merge(
+        tackles_flat,
+        on=["match_id", "squad_id", "round_number"],
+        how="left",
+    )
+
+    # Sort for rolling computation
+    result.sort_values(["squad_id", "round_number", "match_id"], inplace=True)
+
+    # Compute rolling sums with shift(1) for leakage prevention
+    grouped = result.groupby("squad_id", group_keys=False)
+    final = result[["match_id", "squad_id"]].copy()
+
+    for edge in ["left", "right", "middle"]:
+        missed_col = f"missed_{edge}"
+        tackles_col = f"tackles_{edge}"
+
+        final[f"edge_missed_tackles_{edge}_rolling_{window}"] = grouped[missed_col].transform(
+            lambda s: s.shift(1).rolling(window=window, min_periods=1).sum()
+        )
+        final[f"edge_tackles_{edge}_rolling_{window}"] = grouped[tackles_col].transform(
+            lambda s: s.shift(1).rolling(window=window, min_periods=1).sum()
+        )
+
+    logger.info(
+        f"Computed edge missed tackles: {len(final)} team-match observations"
+    )
+    return final

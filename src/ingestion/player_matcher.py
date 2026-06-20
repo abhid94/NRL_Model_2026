@@ -208,8 +208,16 @@ def match_player_name(
                     name, len(init_surname_match),
                 )
 
-        # Tier 3: Surname match within squad (unique only)
+        # Tier 3: Surname match within squad (unique only).
+        # When the scraped name includes a first name, require first-initial
+        # agreement to avoid matching a new arrival to an existing same-surname
+        # teammate (e.g. Preston Riki incorrectly matched to Jordan Riki at the
+        # Broncos because Jordan was the only "Riki" with prior squad history).
         surname_match = candidates[candidates["surname_lower"] == scraped_surname]
+        if len(name_parts) >= 2 and first_initial:
+            surname_match = surname_match[
+                surname_match["firstname"].str[:1].str.lower() == first_initial
+            ]
         if len(surname_match) == 1:
             return int(surname_match.iloc[0]["player_id"]), "surname", 0.80
 

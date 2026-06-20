@@ -79,7 +79,7 @@ class PoissonModel(BaseModel):
         self._train_mean: np.ndarray | None = None
         self._all_feature_names: list[str] = []
 
-    def fit(self, X: pd.DataFrame, y: np.ndarray) -> None:
+    def fit(self, X: pd.DataFrame, y: np.ndarray, **kwargs) -> None:
         """Fit Poisson GLM on training data.
 
         Parameters
@@ -89,6 +89,9 @@ class PoissonModel(BaseModel):
             uses raw counts; otherwise treats y as binary (0/1 counts).
         y : array-like
             Binary target (0/1). Used as count if 'tries' not in X.
+        **kwargs
+            Accepted for interface compatibility (e.g. sample_weight)
+            but not used by this model.
         """
         y = np.asarray(y)
 
@@ -170,7 +173,22 @@ class PoissonModel(BaseModel):
         if self._result is None:
             raise RuntimeError("Model not fitted. Call fit() first.")
 
-        X_mat, _ = self._prepare(X, fit_encoder=False)
+        X_mat, feat_names = self._prepare(X, fit_encoder=False)
+
+        # Align feature dimensions with training (handle missing/extra columns)
+        if self._train_mean is not None and X_mat.shape[1] != len(self._train_mean):
+            LOGGER.warning(
+                "Feature dimension mismatch: predict=%d vs train=%d — aligning",
+                X_mat.shape[1], len(self._train_mean),
+            )
+            # Build aligned matrix using training feature order
+            train_names = self._all_feature_names[1:]  # skip 'const'
+            pred_lookup = {n: i for i, n in enumerate(feat_names)}
+            aligned = np.full((X_mat.shape[0], len(train_names)), np.nan)
+            for j, tn in enumerate(train_names):
+                if tn in pred_lookup:
+                    aligned[:, j] = X_mat[:, pred_lookup[tn]]
+            X_mat = aligned
 
         # Impute with training means
         if self._train_mean is not None:

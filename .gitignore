@@ -1,10 +1,14 @@
-# Database
-data/nrl_data.db
+# Data (local artifacts — large/generated, never commit)
+/data/
+*.db
+*.db.bak_*
+*.parquet
 
-# Generated data
-data/feature_store/
-data/model_artifacts/
-data/backtest_results/
+# Reference docs / binaries
+NRL ATS Dashboard.pdf
+
+# Browser/scratch artifacts
+.playwright-mcp/
 
 # Python
 __pycache__/

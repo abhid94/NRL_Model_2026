@@ -398,16 +398,66 @@ def scrape_nrl_topic_article(round_number: int, year: int) -> list[dict[str, Any
     return records
 
 
+def _team_key(name: str | None) -> str:
+    """Reduce a team name to its nickname token for cross-source matching.
+
+    LeagueUnlimited uses "Newcastle Knights"; nrl.com uses "Knights" — both
+    reduce to the last alphabetic token ("knights").
+    """
+    if not name:
+        return ""
+    tokens = [t for t in re.split(r"[^A-Za-z]+", str(name)) if t]
+    return tokens[-1].lower() if tokens else ""
+
+
+def scrape_nrl_positions(round_number: int, year: int) -> dict[tuple[str, int], str]:
+    """Best-effort: scrape nrl.com for real positions, keyed by (team_key, jersey).
+
+    nrl.com publishes "Fullback for Knights is number 1 Kalyn Ponga", so unlike
+    LeagueUnlimited it exposes positions. This returns a lookup used to ENRICH the
+    LeagueUnlimited name/jersey records — it never replaces them. Returns {} on any
+    failure so it can never break the primary ingestion path.
+
+    Parameters
+    ----------
+    round_number : int
+        NRL round number.
+    year : int
+        Season year.
+
+    Returns
+    -------
+    dict[(team_key, jersey_number) -> position]
+    """
+    try:
+        records = scrape_nrl_topic_article(round_number, year)
+    except Exception as exc:  # noqa: BLE001
+        LOGGER.info("nrl.com position enrichment unavailable: %s", exc)
+        return {}
+
+    lookup: dict[tuple[str, int], str] = {}
+    for r in records:
+        pos = r.get("position")
+        jersey = r.get("jersey_number")
+        if pos and jersey is not None:
+            lookup[(_team_key(r.get("team_name")), int(jersey))] = str(pos).strip()
+    LOGGER.info("nrl.com positions: %d (team,jersey) entries for round %d", len(lookup), round_number)
+    return lookup
+
+
 def fetch_team_lists(
     round_number: int,
     year: int,
     *,
     url_override: str | None = None,
+    enrich_positions: bool = True,
 ) -> list[dict[str, Any]]:
     """Fetch team lists for a given round and year.
 
-    Tries LeagueUnlimited first (predictable URL). Falls back to nrl.com
-    topic article if LeagueUnlimited returns no data.
+    Tries LeagueUnlimited first (predictable URL) for names + jerseys. nrl.com is
+    used to ENRICH positions (always attempted when ``enrich_positions`` is True,
+    not just as a name fallback). Falls back to nrl.com entirely only if
+    LeagueUnlimited returns no data.
 
     Parameters
     ----------
@@ -435,6 +485,20 @@ def fetch_team_lists(
     records = scrape_league_unlimited(round_number, year, url_override=url_override)
     if records:
         LOGGER.info("LeagueUnlimited: %d player records", len(records))
+        # Always enrich with real nrl.com positions (LeagueUnlimited has none).
+        # Best-effort: never breaks the name/jersey records if nrl.com is down.
+        if enrich_positions:
+            positions = scrape_nrl_positions(round_number, year)
+            if positions:
+                n_enriched = 0
+                for rec in records:
+                    key = (_team_key(rec.get("team_name")), int(rec.get("jersey_number", -1)))
+                    pos = positions.get(key)
+                    if pos:
+                        rec["position"] = pos
+                        n_enriched += 1
+                LOGGER.info("Enriched %d/%d records with nrl.com positions",
+                            n_enriched, len(records))
         return records
 
     LOGGER.info("LeagueUnlimited failed, trying nrl.com fallback")

@@ -62,7 +62,7 @@ class WeightedEnsemble(BaseModel):
         else:
             self._weights = np.ones(self._n_models) / self._n_models
 
-    def fit(self, X: pd.DataFrame, y: np.ndarray) -> None:
+    def fit(self, X: pd.DataFrame, y: np.ndarray, **kwargs) -> None:
         """Fit all base models and optionally learn weights.
 
         Parameters
@@ -71,14 +71,16 @@ class WeightedEnsemble(BaseModel):
             Training data. Must contain ``round_number`` for weight learning.
         y : array-like
             Binary target (0/1).
+        **kwargs
+            Forwarded to each base model's fit (e.g. sample_weight).
         """
         y = np.asarray(y, dtype=float)
 
         if self._learn_weights and "round_number" in X.columns:
-            self._fit_with_weight_learning(X, y)
+            self._fit_with_weight_learning(X, y, **kwargs)
         else:
             for model in self._base_models:
-                model.fit(X, y)
+                model.fit(X, y, **kwargs)
 
         LOGGER.info(
             "WeightedEnsemble fitted %d models, weights=%s",
@@ -120,14 +122,14 @@ class WeightedEnsemble(BaseModel):
         return self._weights.copy()
 
     def _fit_with_weight_learning(
-        self, X: pd.DataFrame, y: np.ndarray,
+        self, X: pd.DataFrame, y: np.ndarray, **kwargs,
     ) -> None:
         """Fit models and learn weights via temporal holdout."""
         rounds = sorted(X["round_number"].unique())
         if len(rounds) <= self._holdout_rounds:
             # Not enough data — fit all on full data, equal weights
             for model in self._base_models:
-                model.fit(X, y)
+                model.fit(X, y, **kwargs)
             return
 
         cutoff = rounds[-self._holdout_rounds]
@@ -137,9 +139,15 @@ class WeightedEnsemble(BaseModel):
         X_train, y_train = X[train_mask], y[train_mask.values]
         X_hold, y_hold = X[holdout_mask], y[holdout_mask.values]
 
+        # Split sample_weight if provided
+        train_kwargs = dict(kwargs)
+        sample_weight = kwargs.get("sample_weight")
+        if sample_weight is not None:
+            train_kwargs["sample_weight"] = np.asarray(sample_weight)[train_mask.values]
+
         # Fit models on training portion
         for model in self._base_models:
-            model.fit(X_train, y_train)
+            model.fit(X_train, y_train, **train_kwargs)
 
         # Get holdout predictions
         holdout_preds = np.column_stack([
@@ -168,7 +176,7 @@ class WeightedEnsemble(BaseModel):
 
         # Refit all models on full data for final predictions
         for model in self._base_models:
-            model.fit(X, y)
+            model.fit(X, y, **kwargs)
 
 
 class StackedEnsemble(BaseModel):
