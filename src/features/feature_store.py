@@ -305,19 +305,27 @@ def build_feature_store(
         if not typical_df.empty:
             df = df.merge(typical_df, on='player_id', how='left')
 
-            # Override position_code with scraped_position from team_lists when available
+            # Override position_code with scraped_position from team_lists when available.
+            # Uses the robust position_code_from_label normalizer so source variants
+            # ("Five-Eighth", "Second Row", "Interchange") all map correctly — the
+            # previous exact-label map silently dropped these and fell back to the
+            # jersey guess, which is the position bug seen in the HTML deliverables.
             if 'scraped_position' in df.columns:
-                from src.config import JERSEY_NUMBER_POSITION, PositionInfo
-                # Map scraped position names to codes (e.g. "Fullback" -> "FB")
-                _name_to_code = {p.label: p.code for p in JERSEY_NUMBER_POSITION.values()}
+                from src.config import position_code_from_label
+                from src.features.player_features import _position_group_from_code
                 mask = df['scraped_position'].notna() & (df['scraped_position'] != '')
                 if mask.any():
-                    mapped_codes = df.loc[mask, 'scraped_position'].map(_name_to_code)
+                    mapped_codes = df.loc[mask, 'scraped_position'].map(position_code_from_label)
                     valid = mapped_codes.notna()
                     if valid.any():
-                        df.loc[mask & valid.reindex(df.index, fill_value=False), 'position_code'] = mapped_codes[valid]
-                        logger.info("Overrode position_code from scraped_position for %d rows",
-                                    valid.sum())
+                        apply_mask = mask & valid.reindex(df.index, fill_value=False)
+                        df.loc[apply_mask, 'position_code'] = mapped_codes[valid].values
+                        # Keep position_group consistent with the overridden code
+                        df.loc[apply_mask, 'position_group'] = (
+                            df.loc[apply_mask, 'position_code'].apply(_position_group_from_code)
+                        )
+                        logger.info("Overrode position_code from scraped_position for %d rows (robust map)",
+                                    int(valid.sum()))
 
             # Compute is_positional_change: 1 if current position differs from typical
             if 'typical_position_code' in df.columns and 'position_code' in df.columns:

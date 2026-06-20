@@ -80,6 +80,67 @@ JERSEY_NUMBER_POSITION: Mapping[int, PositionInfo] = {
 DEFAULT_RESERVE_POSITION = PositionInfo("RES", "Reserve")
 
 # ---------------------------------------------------------------------------
+# Robust position-label → code normalization.
+#
+# Scraped/realized position labels vary by source: nrl.com emits "Five-Eighth"
+# and "Second Row", player_stats_{year} uses "Five-Eighth"/"Interchange", and the
+# canonical JERSEY_NUMBER_POSITION labels use "Five-eighth". A fragile
+# {label: code} map silently drops the variants and falls back to the jersey
+# guess — which is exactly the position bug seen in the HTML deliverables.
+# `position_code_from_label` normalizes (lowercase, strip punctuation) and maps
+# every known synonym to a code.
+# ---------------------------------------------------------------------------
+POSITION_LABEL_TO_CODE: dict[str, str] = {
+    # Fullback
+    "fullback": "FB", "full back": "FB", "fb": "FB",
+    # Wing
+    "wing": "WG", "winger": "WG", "left wing": "WG", "right wing": "WG", "wg": "WG",
+    # Centre
+    "centre": "CE", "center": "CE", "left centre": "CE", "right centre": "CE", "ce": "CE",
+    # Five-eighth
+    "five eighth": "FE", "fiveeighth": "FE", "five-eighth": "FE", "pivot": "FE",
+    "stand off": "FE", "standoff": "FE", "5 8": "FE", "fe": "FE",
+    # Halfback
+    "halfback": "HB", "half back": "HB", "half": "HB", "scrum half": "HB", "hb": "HB",
+    # Prop / front row
+    "prop": "PR", "front row": "PR", "front rower": "PR", "pr": "PR",
+    # Hooker / dummy half
+    "hooker": "HK", "dummy half": "HK", "rake": "HK", "hk": "HK",
+    # Second row / edge back-row
+    "second row": "SR", "second rower": "SR", "2nd row": "SR", "back row": "SR",
+    "back rower": "SR", "backrow": "SR", "edge": "SR", "sr": "SR",
+    # Lock
+    "lock": "LK", "lock forward": "LK", "loose forward": "LK", "lk": "LK",
+    # Interchange / bench
+    "interchange": "INT", "bench": "INT", "int": "INT",
+    # Reserve
+    "reserve": "RES", "reserves": "RES", "res": "RES",
+}
+
+
+def normalize_position_label(label: str | None) -> str:
+    """Lowercase, strip accents/punctuation, and collapse whitespace for lookup."""
+    if not label:
+        return ""
+    s = str(label).strip().lower()
+    # Replace hyphens, slashes, dots with spaces; drop other punctuation
+    for ch in ("-", "/", ".", "_"):
+        s = s.replace(ch, " ")
+    return " ".join(s.split())
+
+
+def position_code_from_label(label: str | None) -> str | None:
+    """Map a free-text position label (any source) to a canonical code.
+
+    Returns None if the label is empty or unrecognized (caller decides the
+    fallback — typically the jersey-based guess).
+    """
+    norm = normalize_position_label(label)
+    if not norm:
+        return None
+    return POSITION_LABEL_TO_CODE.get(norm)
+
+# ---------------------------------------------------------------------------
 # Staking & Risk Parameters (CLAUDE.md Section 11)
 # ---------------------------------------------------------------------------
 DEFAULT_INITIAL_BANKROLL: float = 10_000.0
